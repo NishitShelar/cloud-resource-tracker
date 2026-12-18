@@ -30,7 +30,7 @@ describe('error contract', () => {
 
   it('answers malformed JSON with 400 VALIDATION_ERROR', async () => {
     const res = await request(app)
-      .post('/nope')
+      .post('/api/v1/nope')
       .set('Content-Type', 'application/json')
       .send('{"broken":');
     expect(res.status).toBe(400);
@@ -39,7 +39,7 @@ describe('error contract', () => {
 
   it('answers a body over 10 KB with 413 PAYLOAD_TOO_LARGE', async () => {
     const res = await request(app)
-      .post('/nope')
+      .post('/api/v1/nope')
       .set('Content-Type', 'application/json')
       .send(JSON.stringify({ blob: 'x'.repeat(11 * 1024) }));
     expect(res.status).toBe(413);

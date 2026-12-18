@@ -7,6 +7,12 @@ const envSchema = z.object({
   MONGODB_URI: z
     .string({ required_error: 'is required' })
     .regex(/^mongodb(\+srv)?:\/\//, 'must start with mongodb:// or mongodb+srv://'),
+  // Rate limiting: per client IP, in memory. Writes get a tighter limit than reads.
+  RATE_LIMIT_WINDOW_MS: z.coerce.number().int().min(1000).default(60_000),
+  RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(300),
+  WRITE_RATE_LIMIT_MAX: z.coerce.number().int().min(1).default(60),
+  // Number of reverse proxies in front of the server (0 = none). Needed so the limiter sees real client IPs.
+  TRUST_PROXY: z.coerce.number().int().min(0).max(10).default(0),
   CORS_ORIGINS: z
     .string()
     .default('')

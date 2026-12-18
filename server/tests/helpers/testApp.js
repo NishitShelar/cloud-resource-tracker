@@ -6,10 +6,14 @@ export const testConfig = Object.freeze({
   PORT: 0,
   LOG_LEVEL: 'silent',
   MONGODB_URI: 'mongodb://127.0.0.1:27017/unused-in-tests',
-  CORS_ORIGINS: [],
+  RATE_LIMIT_WINDOW_MS: 60_000,
+  RATE_LIMIT_MAX: 100_000, // effectively off, so ordinary tests never trip it
+  WRITE_RATE_LIMIT_MAX: 100_000,
+  TRUST_PROXY: 0,
+  CORS_ORIGINS: ['http://allowed.test'],
 });
 
-/** A fresh, silent app for each test file. */
-export function buildTestApp() {
-  return createApp({ config: testConfig, logger: createLogger('silent') });
+/** A fresh, silent app for each test file. Pass config overrides (or a logger) to change behaviour. */
+export function buildTestApp({ config = {}, logger = createLogger('silent') } = {}) {
+  return createApp({ config: { ...testConfig, ...config }, logger });
 }

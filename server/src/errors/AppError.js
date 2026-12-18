@@ -24,6 +24,12 @@ export class NotFoundError extends AppError {
   }
 }
 
+export class RateLimitError extends AppError {
+  constructor(message = 'Too many requests. Please slow down') {
+    super(429, 'RATE_LIMITED', message);
+  }
+}
+
 /** 409 with a specific code: DUPLICATE_ACTIVE_RESOURCE, VERSION_CONFLICT or RESOURCE_RELEASED. */
 export class ConflictError extends AppError {
   constructor(code, message) {
