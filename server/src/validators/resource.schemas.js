@@ -52,3 +52,34 @@ export const extendBody = z.object({ version, expiresAt: isoDate }).strict();
 export const releaseBody = z.object({ version }).strict();
 
 export const idParams = z.object({ id: z.string().regex(/^[0-9a-fA-F]{24}$/, 'must be a valid id') }).strict();
+
+// --- list query ----------------------------------------------------------------------------
+// Query values arrive as strings. Anything else (arrays from ?owner=a&owner=b, or keys such as
+// "owner[$ne]") fails here, so no operator can ever reach a database filter.
+
+export const SORT_OPTIONS = ['expiresAt', '-expiresAt', 'createdAt', '-createdAt', 'resourceName', '-resourceName'];
+
+const digits = (min, max) =>
+  z
+    .string()
+    .regex(/^\d{1,6}$/, 'must be a whole number')
+    .transform(Number)
+    .pipe(z.number().min(min).max(max));
+
+export const listQuery = z
+  .object({
+    page: digits(1, 100000).default('1'),
+    limit: digits(1, 100).default('20'),
+    status: z.enum(['active', 'released', 'all']).default('active'),
+    expiryState: z.enum(['ok', 'expiring', 'expired']).optional(),
+    environment: environment.optional(),
+    type: type.optional(),
+    owner: owner.optional(),
+    search: z.string().trim().min(1).max(63).optional(),
+    sort: z.enum(SORT_OPTIONS).default('expiresAt'),
+  })
+  .strict()
+  .refine((query) => !(query.expiryState && query.status !== 'active'), {
+    message: 'expiryState only applies to active resources',
+    path: ['expiryState'],
+  });

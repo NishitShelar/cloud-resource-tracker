@@ -1,5 +1,7 @@
+import mongoose from 'mongoose';
 import { Resource } from '../models/resource.model.js';
 import { computeExpiryState, maxAllowedExpiry } from '../domain/expiry.js';
+import { EXPIRING_WINDOW_HOURS } from '../domain/constants.js';
 import { ConflictError, NotFoundError, ValidationError } from '../errors/AppError.js';
 
 // All business rules live here. The service knows nothing about HTTP; it receives already
@@ -95,6 +97,133 @@ export async function releaseResource(id, input, actor, now) {
     { action: 'released', actor, at: now, changes },
     now,
   );
+}
+
+// --- reads ---------------------------------------------------------------------------------
+
+/**
+ * Filtered, sorted, paginated list. `query` is already validated and defaulted by listQuery.
+ * Expiry filters are ranges on the stored expiresAt measured against `now`, so they use the
+ * {status, expiresAt, _id} index and never go stale.
+ */
+export async function listResources(query, now) {
+  const filter = buildListFilter(query, now);
+
+  const [docs, total] = await Promise.all([
+    Resource.find(filter)
+      .select('-history')
+      .sort(buildSort(query.sort))
+      .skip((query.page - 1) * query.limit)
+      .limit(query.limit)
+      .lean(),
+    Resource.countDocuments(filter),
+  ]);
+
+  return {
+    data: docs.map((doc) => toResourceView(doc, now)),
+    meta: { page: query.page, limit: query.limit, total, totalPages: Math.ceil(total / query.limit) },
+  };
+}
+
+export async function getResource(id, now) {
+  const doc = await Resource.findById(id).select('-history').lean();
+  if (!doc) {
+    throw new NotFoundError('Resource not found');
+  }
+  return toResourceView(doc, now);
+}
+
+/** Audit trail for one resource, newest first. History is only ever appended, so this is the full record. */
+export async function getHistory(id) {
+  const doc = await Resource.findById(id).select('history').lean();
+  if (!doc) {
+    throw new NotFoundError('Resource not found');
+  }
+  return [...doc.history].reverse().map(({ action, actor, at, changes }) => ({ action, actor, at, changes }));
+}
+
+/**
+ * Dashboard numbers in ONE aggregation over active resources, grouped by environment.
+ * "Active" here means unreleased and not yet expired. Cost deliberately includes expired-but-unreleased
+ * resources, because they are still running and still costing money.
+ */
+export async function getSummary(now) {
+  const soon = new Date(now.getTime() + EXPIRING_WINDOW_HOURS * 3_600_000);
+  const countIf = (condition) => ({ $sum: { $cond: [condition, 1, 0] } });
+
+  const groups = await Resource.aggregate([
+    { $match: { status: 'active' } },
+    {
+      $group: {
+        _id: '$environment',
+        costCents: { $sum: '$monthlyCostCents' },
+        ok: countIf({ $gt: ['$expiresAt', soon] }),
+        expiring: countIf({ $and: [{ $gt: ['$expiresAt', now] }, { $lte: ['$expiresAt', soon] }] }),
+        expired: countIf({ $lte: ['$expiresAt', now] }),
+      },
+    },
+  ]);
+
+  const byEnvironment = { dev: 0, staging: 0, prod: 0 };
+  let ok = 0;
+  let expiring = 0;
+  let expired = 0;
+  for (const group of groups) {
+    byEnvironment[group._id] = group.costCents;
+    ok += group.ok;
+    expiring += group.expiring;
+    expired += group.expired;
+  }
+
+  return {
+    totalActive: ok + expiring,
+    expiringWithin24h: expiring,
+    expired,
+    monthlyCostCents: {
+      total: Object.values(byEnvironment).reduce((sum, cents) => sum + cents, 0),
+      byEnvironment,
+    },
+  };
+}
+
+function buildListFilter(query, now) {
+  const filter = {};
+
+  if (query.status !== 'all') {
+    filter.status = query.status;
+  }
+  if (query.environment) filter.environment = query.environment;
+  if (query.type) filter.type = query.type;
+  if (query.owner) filter.owner = query.owner;
+
+  // Escaped, anchored prefix match on the (lowercased) name: user text can never act as a regex.
+  if (query.search) {
+    filter.resourceName = new RegExp(`^${escapeRegex(query.search.toLowerCase())}`);
+  }
+
+  if (query.expiryState) {
+    const soon = new Date(now.getTime() + EXPIRING_WINDOW_HOURS * 3_600_000);
+    // trusted(): these operators are ours. Global sanitizeFilter would otherwise neutralise them.
+    const ranges = {
+      expired: { $lte: now },
+      expiring: { $gt: now, $lte: soon },
+      ok: { $gt: soon },
+    };
+    filter.expiresAt = mongoose.trusted(ranges[query.expiryState]);
+  }
+
+  return filter;
+}
+
+/** Sort key plus _id as a tie-breaker, so pages never repeat or skip rows with equal values. */
+function buildSort(sort) {
+  const direction = sort.startsWith('-') ? -1 : 1;
+  const field = sort.replace(/^-/, '');
+  return { [field]: direction, _id: direction };
+}
+
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 // --- helpers -------------------------------------------------------------------------------
