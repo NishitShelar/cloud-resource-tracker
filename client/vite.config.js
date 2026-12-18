@@ -11,4 +11,9 @@ export default defineConfig({
       '/health': 'http://localhost:4000',
     },
   },
+  // Tests cover plain logic (API client, formatting), so no browser environment is needed.
+  test: {
+    environment: 'node',
+    include: ['src/**/*.test.js'],
+  },
 });
