@@ -1,6 +1,7 @@
 import { loadEnv } from './config/env.js';
 import { connectDb, disconnectDb } from './config/db.js';
 import { createLogger } from './config/logger.js';
+import { Resource } from './models/resource.model.js';
 import { createApp } from './app.js';
 
 let config;
@@ -18,6 +19,15 @@ try {
   await connectDb(config.MONGODB_URI);
 } catch (error) {
   logger.fatal({ err: error }, 'Could not connect to MongoDB');
+  process.exit(1);
+}
+
+// Make sure the unique partial index exists BEFORE accepting traffic. Without it the
+// "one active name per environment" guarantee would silently not exist on a fresh database.
+try {
+  await Resource.init();
+} catch (error) {
+  logger.fatal({ err: error }, 'Could not create database indexes');
   process.exit(1);
 }
 

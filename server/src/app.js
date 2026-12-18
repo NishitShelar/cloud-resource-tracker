@@ -3,6 +3,7 @@ import helmet from 'helmet';
 import { requestId } from './middleware/requestId.js';
 import { notFoundHandler, errorHandler } from './middleware/errorHandler.js';
 import healthRoutes from './routes/health.routes.js';
+import resourceRoutes from './routes/resource.routes.js';
 
 /**
  * Builds the Express app. It takes config and a logger as arguments instead of
@@ -21,7 +22,7 @@ export function createApp({ config, logger }) {
   app.use(express.json({ limit: '10kb' }));
 
   app.use(healthRoutes);
-  // Resource routes are mounted under /api/v1 in Phase 2.
+  app.use('/api/v1/resources', resourceRoutes);
 
   app.use(notFoundHandler);
   app.use(errorHandler);
