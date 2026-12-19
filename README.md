@@ -221,7 +221,7 @@ Base path: `/api/v1` (all write endpoints require the `X-Actor: <name>` header).
 
 ## Screenshots & Demonstration
 
-> **Demo Video:** `Demo.mp4`
+> **Demo Video:** [▶ Watch Project Demo](https://drive.google.com/file/d/1YjsQzSV-LYadD-cfqY84oiDz9u4TGYPp/view?usp=sharing)
 
 Screenshots are stored in the `Screenshot/` folder:
 
