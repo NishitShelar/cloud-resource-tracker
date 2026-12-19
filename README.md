@@ -225,23 +225,29 @@ Base path: `/api/v1` (all write endpoints require the `X-Actor: <name>` header).
 
 Screenshots are stored in the `Screenshot/` folder:
 
-1. **Dashboard Overview & Summary Cards**\
-   ![Dashboard Overview](Screenshot\1.jpeg)
+1. **Dashboard Overview & Summary Cards**
 
-2. **Claiming a Resource (`POST /api/v1/resources`)**\
-   ![Claim Resource Modal](Screenshot\2.jpeg)
+   ![Dashboard Overview](./Screenshot/1.jpeg)
 
-3. **Duplicate Active Resource Conflict (`409 DUPLICATE_ACTIVE_RESOURCE`)**\
-   ![Duplicate Conflict Error](Screenshot\3.jpeg)
+2. **Claiming a Resource (`POST /api/v1/resources`)**
 
-4. **Two-Tab Optimistic Locking Conflict (`409 VERSION_CONFLICT`)**\
-   ![Version Conflict Dialog](Screenshot\4.jpeg)
+   ![Claim Resource Modal](./Screenshot/2.jpeg)
 
-5. **Production Release Safety Guard (Exact Name Confirmation)**\
-   ![Prod Release Confirmation](Screenshot\5.jpeg)
+3. **Duplicate Active Resource Conflict (`409 DUPLICATE_ACTIVE_RESOURCE`)**
 
-6. **Append-Only History Drawer**\
-   ![History Drawer](Screenshot\6.jpeg)
+   ![Duplicate Conflict Error](./Screenshot/3.jpeg)
+
+4. **Two-Tab Optimistic Locking Conflict (`409 VERSION_CONFLICT`)**
+
+   ![Version Conflict Dialog](./Screenshot/4.jpeg)
+
+5. **Production Release Safety Guard (Exact Name Confirmation)**
+
+   ![Prod Release Confirmation](./Screenshot/5.jpeg)
+
+6. **Append-Only History Drawer**
+
+   ![History Drawer](./Screenshot/6.jpeg)
 
 *(Update file extensions between `.png` / `.jpg` if needed to match your saved screenshots.)*
 
