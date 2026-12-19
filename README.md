@@ -1,178 +1,295 @@
 # Cloud Resource & Staging Environment Tracker
 
-A small internal shared sign-out ledger for temporary cloud resources (staging VMs, test databases,
-Redis instances, sandbox clusters). Engineers **claim** a resource, see everything in one filterable
-dashboard with live totals, **extend** or **release** it, and read an append-only **history** of who did what.
+A full-stack **MERN** internal sign-out ledger that helps engineering and DevOps teams prevent forgotten test servers from burning money and stop teammates from overwriting each other's active staging environments.
 
-It is intentionally a manual ledger: no cloud SDKs, no background jobs, no login. The design and the
-decisions behind it are in [plan.md](plan.md).
+---
 
-## What it guarantees
+## Table of Contents
 
-- **No double claims.** Two people cannot hold the same name in the same environment. MongoDB itself enforces
-  this with a unique partial index, so it holds even when two requests arrive in the same millisecond.
-- **No silent overwrites.** Every change carries the `version` the editor was looking at. If someone else
-  changed the resource first, the second change is refused with `409 VERSION_CONFLICT`.
-- **Released means locked.** A released resource can no longer be edited, extended or released again.
-  Its name becomes free to claim again.
-- **An audit trail you cannot edit through the API.** Each create, update, extend and release adds exactly one
-  history entry, written in the same atomic operation as the change. There is no delete endpoint.
-- **Expiry is always accurate.** It is computed from the stored expiry date whenever it is read, so no
-  background job is needed.
+ 1. [Project Overview & Problem Statement](#project-overview--problem-statement)
+ 2. [Features & Functionality](#features--functionality)
+ 3. [Technologies Used](#technologies-used)
+ 4. [Application Architecture](#application-architecture)
+ 5. [Setup & Installation](#setup--installation)
+ 6. [Running the Application & Tests](#running-the-application--tests)
+ 7. [API Reference](#api-reference)
+ 8. [Screenshots & Demonstration](#screenshots--demonstration)
+ 9. [AI Development Experience (Code0)](#ai-development-experience-code0)
+10. [Known Limitations & Security Notes](#known-limitations--security-notes)
 
-## Quick start
+---
 
-You need Node 20+ and a MongoDB.
+## Project Overview & Problem Statement
 
-### 1. MongoDB
+In cloud and DevOps teams, engineers frequently spin up temporary infrastructure—staging VMs, test databases, Redis instances, and sandbox clusters. Without a shared tracker:
 
-Any MongoDB works; point `MONGODB_URI` at it. For a local one with Docker:
+* **Orphaned resources waste money:** Temporary servers remain running long after a task finishes.
+* **Teammates collide:** Two engineers accidentally deploy to or overwrite the same `staging` environment.
+* **No accountability:** Nobody knows who owns a resource, why it exists, or when it should expire.
 
-```bash
-docker run -d --name tracker-mongo -p 27017:27017 mongo:7
+**Cloud Resource & Staging Environment Tracker** is a manual, shared sign-out ledger (no real AWS/GCP SDK credentials required). Engineers claim a resource, track its owner/cost/expiry in one dashboard, extend or release it safely, and inspect an append-only history trail of every change.
+
+---
+
+## Features & Functionality
+
+* **Lightweight Actor Attribution (`X-Actor`):** Users enter their name once in the header (saved in `localStorage`). All write actions remain disabled until a name is provided, and every mutation records who made the change.
+* **Live Summary Cards (Single-Pass DB Aggregation):** Displays:
+  * **Active** resources (unreleased and not yet expired)
+  * **Expiring within 24h**
+  * **Expired, not released** (still counted in cost totals because they are still running)
+  * **Estimated monthly cost** in USD, broken down by `dev`, `staging`, and `prod`
+* **Filterable & Paginated Table:** Filter by `status` (`active`, `released`, `all`), `expiryState`, `environment`, `type`, `owner`, or search by name prefix, with stable pagination (`_id` tie-breaker).
+* **Concurrency-Safe Claiming (`POST`):** MongoDB partial unique index prevents two users from claiming the same resource name in the same environment while active (`409 DUPLICATE_ACTIVE_RESOURCE`). Names are trimmed and lowercased so `Payments-API` and `payments-api` collide properly.
+* **Optimistic Locking (`version`):** Every `Edit`, `Extend`, and `Release` sends the record's current `version`. If another teammate modified it first, the server returns `409 VERSION_CONFLICT` and the UI prompts a reload instead of silently overwriting their work.
+* **No-Op Edit Protection:** Submitting an unchanged `PATCH` returns `200` without bumping `version` or polluting the audit history.
+* **Release Safety & Immutability (No `DELETE`):**
+  * Released resources are **never deleted**—they are permanently locked (`409 RESOURCE_RELEASED`) so audit history stays intact, while freeing the resource name to be claimed again.
+  * Confirmation dialog explicitly names the owner (and warns if releasing someone else's resource).
+  * Releasing a **`prod`** resource requires typing the exact resource name before the button enables.
+* **Computed Expiry (No Cron Job Needed):** `expiryState` (`ok`, `expiring`, `expired`, or `null` for released) is computed dynamically on every read so status never goes stale.
+* **Embedded Append-Only History Drawer:** Every create, update, extend, and release atomically appends a history entry (`action`, `actor`, `at`, `changes: [{ field, from, to }]`) inside the same MongoDB write.
+* **Graceful Error States:** Handles loading states, empty states, validation errors, `409` conflicts, and a `"Cannot reach the server"` banner with Retry when the backend is offline.
+
+---
+
+## Technologies Used
+
+| Layer | Technologies |
+| :--- | :--- |
+| **Frontend** | React, Vite, Fetch API wrapper (`client/src/api/client.js`) |
+| **Backend** | Node.js (ESM), Express 5, Zod (strict validation), Helmet, `cors`, `express-rate-limit`, `pino` |
+| **Database** | MongoDB (Atlas / Local / Docker), Mongoose 8 |
+| **Testing** | Vitest, Supertest, `mongodb-memory-server` (in-memory DB for isolated tests) |
+| **AI Tooling** | [CodeZero (Code0) VS Code Extension](https://marketplace.visualstudio.com/items?itemName=frigga.code0) (`frigga.code0`) |
+
+---
+
+## Application Architecture
+
+### Folder Structure
+
+```text
+cloud-resource-tracker/
+├── plan.md                         # Approved design & phased plan
+├── README.md
+├── Screenshot/                     # Demo screenshots (1.png, 2.png, ...)
+├── server/
+│   ├── .env.example
+│   ├── src/
+│   │   ├── config/                 # Fail-fast env validation (Zod), DB & logger
+│   │   ├── errors/                 # AppError & typed subclasses
+│   │   ├── middleware/             # validate, actor, rateLimit, requestId, requestLogger, errorHandler
+│   │   ├── validators/             # Strict Zod schemas (body, query, params)
+│   │   ├── routes/                 # URL -> middleware -> controller
+│   │   ├── controllers/            # Thin HTTP in/out handlers (no try/catch clutter)
+│   │   ├── services/               # All business rules, state machine, optimistic locking
+│   │   ├── domain/                 # Pure expiry calculation functions (no DB/Express)
+│   │   ├── models/                 # Mongoose schema + partial unique & compound indexes
+│   │   ├── app.js                  # Express app builder (importable by tests)
+│   │   └── server.js               # Connects DB, ensures indexes, listens
+│   └── tests/
+│       ├── unit/
+│       └── integration/
+└── client/
+    └── src/
+        ├── api/client.js           # Single module for HTTP calls & error mapping
+        ├── hooks/useResources.js   # State management & data fetching
+        ├── components/             # SummaryCards, Filters, ResourceTable, ResourceForm, HistoryDrawer
+        ├── App.jsx
+        └── main.jsx
 ```
 
-### 2. Server
+### Request Flow
+
+```text
+React UI -> client/src/api/client.js -> Express 5 -> Middleware (requestId, logger, Helmet, CORS, rateLimit, actor)
+  -> Zod Validator -> Route -> Controller -> Service -> Domain (expiry) -> Mongoose Model -> MongoDB
+  -> Uniform JSON Response (or Central Error Handler)
+```
+
+### Key Data & Reliability Decisions
+
+* **Single `resources` collection with embedded `history`:** Every update and its audit entry happen in **one atomic `findOneAndUpdate`** write—no replica set or multi-document transactions required.
+* **Integer cents (`monthlyCostCents`):** Avoids floating-point rounding bugs in cost summaries (e.g., `$1240.0000000002`).
+* **Partial unique index:** `{ environment: 1, resourceName: 1 }` with `{ unique: true, partialFilterExpression: { status: "active" } }`. Two simultaneous claims at the exact same millisecond result in exactly one `201` and one `409`.
+* **Compound index:** `{ status: 1, expiresAt: 1, _id: 1 }` supports default sorting, expiry filters, summary `$match`, and stable pagination.
+* **Startup index guarantee:** `server.js` awaits index creation before starting to listen, so uniqueness is guaranteed even on a fresh database.
+* **Uniform Error Shape:** Every error returns `{ "error": { "code", "message", "details", "requestId" } }` with accurate HTTP codes (`400`, `404`, `409`, `413`, `429`, `500`) and zero stack traces or driver errors leaked to clients.
+
+---
+
+## Setup & Installation
+
+### Prerequisites
+
+* **Node.js** (v20+ recommended; built and verified on Node 24.9.0)
+* **MongoDB** — use **any one** of the following:
+  * **MongoDB Atlas** free tier (recommended for zero local setup)
+  * **Local MongoDB Community Server** (`mongodb://127.0.0.1:27017/cloud-resource-tracker`)
+  * **Docker one-liner (optional):** `docker run -d -p 27017:27017 --name mongo mongo`
+
+### 1. Clone & Install Dependencies
+
+```bash
+git clone https://github.com/NishitShelar/cloud-resource-tracker.git
+cd cloud-resource-tracker
+
+cd server && npm install
+cd ../client && npm install
+```
+
+### 2. Configure Environment Variables
+
+Copy the example env file inside `server/` and set your `MONGODB_URI`:
 
 ```bash
 cd server
-cp .env.example .env     # defaults work with the Docker command above
-npm install
-npm run dev              # http://localhost:4000  (check: http://localhost:4000/health)
+cp .env.example .env   # On Windows PowerShell: copy .env.example .env
 ```
 
-The server refuses to start if a setting is missing or invalid, and says which one.
+Example `server/.env`:
 
-### 3. Client
+```env
+MONGODB_URI=mongodb+srv://<username>:<password>@<cluster-url>/cloud-resource-tracker?retryWrites=true&w=majority
+NODE_ENV=development
+PORT=4000
+LOG_LEVEL=info
+RATE_LIMIT_WINDOW_MS=60000
+RATE_LIMIT_MAX=300
+WRITE_RATE_LIMIT_MAX=60
+TRUST_PROXY=0
+CORS_ORIGINS=http://localhost:5173
+```
+
+---
+
+## Running the Application & Tests
+
+### Start Backend & Frontend
+
+Open two terminals:
 
 ```bash
+# Terminal 1 — Backend API (http://localhost:4000)
+cd server
+npm run dev
+```
+
+```bash
+# Terminal 2 — React Frontend (http://localhost:5173)
 cd client
-npm install
-npm run dev              # http://localhost:5173 (forwards /api and /health to the server)
+npm run dev
 ```
 
-Open http://localhost:5173, type your name in the box at the top (it is recorded in the history), then
-**Claim a resource**.
+Verify the backend health check at `http://localhost:4000/health` (`200 { "status": "ok" }`).
 
-### Tests
+### Run Automated Tests
 
 ```bash
-cd server && npm test    # unit + integration tests; uses an in-memory MongoDB
-cd client && npm test    # API client and UI rule tests (also run automatically before `npm run build`)
+# Server unit + integration tests (uses in-memory MongoDB — no external DB needed)
+cd server && npm test
+
+# Client tests + production build (client tests run automatically as prebuild)
+cd client && npm run build
 ```
 
-The first server test run downloads a MongoDB binary once, so it needs network access.
+**Test Coverage Summary:**
 
-## Configuration (`server/.env`)
+* **Server:** **11 test files, 138 tests passing** — covers env validation, error shapes, 20 parallel creates race condition (`1 x 201`, `19 x 409`), optimistic locking conflicts, released-row immutability, name reuse after release, no-op `PATCH`, fixed-clock expiry boundaries (`-1s`, `+23h59m`, `+24h01m`), summary fixture accuracy, stable pagination, hostile query rejection (`?owner[$ne]=x`, unknown/repeated params, escaped regex), rate limiting (`429` + `Retry-After`), and CORS allowlist enforcement.
+* **Client:** **21 tests passing** — covers API error mapping, network failures, non-JSON responses, query building, `X-Actor` header attachment, cents conversion, `prod` release confirmation rule, and edit diffs.
 
-| Variable | Default | Meaning |
-|---|---|---|
-| `MONGODB_URI` | required | MongoDB connection string |
-| `PORT` | `4000` | Port to listen on |
-| `NODE_ENV` | `development` | `development`, `test` or `production` |
-| `LOG_LEVEL` | `info` | pino log level |
-| `CORS_ORIGINS` | empty | Comma-separated browser origins allowed to call the API. `*` is refused. Empty means no browser origin is allowed |
-| `RATE_LIMIT_WINDOW_MS` | `60000` | Rate-limit window |
-| `RATE_LIMIT_MAX` | `300` | Requests per window per IP, all `/api` calls |
-| `WRITE_RATE_LIMIT_MAX` | `60` | Writes (POST/PATCH) per window per IP |
-| `TRUST_PROXY` | `0` | Number of reverse proxies in front of the server. Set to `1` behind one proxy, or every client looks like the proxy's IP |
+---
 
-## How the code is organised
+## API Reference
 
-```
-server/src
-  routes/        which URL, which checks, which controller
-  validators/    what input is legal (strict Zod schemas)
-  controllers/   translate HTTP in and out; no business rules
-  services/      all business rules (state machine, versions, history)
-  models/        how a resource is stored, and its indexes
-  domain/        pure functions: expiry maths, constants
-  middleware/    request id, logging, rate limits, X-Actor, validation, error handler
-  config/        validated environment, database connection, logger
-client/src       React dashboard (api/client.js is the only file that calls fetch)
-```
+Base path: `/api/v1` (all write endpoints require the `X-Actor: <name>` header).
 
-Data model: one `resources` collection. Money is stored as integer cents. History is an embedded array on the
-resource, so a change and its audit entry are one atomic write (no transactions or replica set needed).
+| Method | Endpoint | Purpose | Success |
+| :--- | :--- | :--- | :--- |
+| `GET` | `/health` | DB health check (outside `/api/v1`) | `200` (`503` if DB down) |
+| `GET` | `/api/v1/resources` | List with filters (`status`, `expiryState`, `environment`, `type`, `owner`, `search`, `sort`, `page`, `limit`) | `200` |
+| `GET` | `/api/v1/resources/summary` | Dashboard metrics & cost breakdown by environment | `200` |
+| `GET` | `/api/v1/resources/:id` | Get a single resource | `200` |
+| `GET` | `/api/v1/resources/:id/history` | Get append-only history (newest first) | `200` |
+| `POST` | `/api/v1/resources` | Claim a new resource | `201` + `Location` |
+| `PATCH` | `/api/v1/resources/:id` | Edit `type`, `owner`, `purpose`, or `monthlyCostCents` (requires `version`) | `200` |
+| `POST` | `/api/v1/resources/:id/extend` | Extend `expiresAt` up to 90 days from now (requires `version`) | `200` |
+| `POST` | `/api/v1/resources/:id/release` | Permanently release a resource (requires `version`) | `200` |
 
-## API
+---
 
-Base path `/api/v1/resources`. Every write needs an `X-Actor: <name>` header. Bodies are JSON, at most 10 KB.
+## Screenshots & Demonstration
 
-| Method and path | Body / query | Success |
-|---|---|---|
-| `GET /` | `page`, `limit` (max 100), `status` (`active` default, `released`, `all`), `expiryState` (`ok`, `expiring`, `expired`; active only), `environment`, `type`, `owner`, `search` (name prefix), `sort` (`expiresAt`, `-expiresAt`, `createdAt`, `-createdAt`, `resourceName`, `-resourceName`) | `200 { data, meta }` |
-| `GET /summary` | none | `200 { data: { totalActive, expiringWithin24h, expired, monthlyCostCents: { total, byEnvironment } } }` |
-| `GET /:id` | none | `200 { data }` |
-| `GET /:id/history` | none | `200 { data }`, newest first |
-| `POST /` | `resourceName, environment, type, owner, purpose, monthlyCostCents, expiresAt` | `201 { data }` + `Location` |
-| `PATCH /:id` | `version` + at least one of `type, owner, purpose, monthlyCostCents` | `200 { data }` |
-| `POST /:id/extend` | `version, expiresAt` (later than current, at most 90 days from now) | `200 { data }` |
-| `POST /:id/release` | `version` | `200 { data }` |
+> **Demo Video:** `Demo.mp4`
 
-`GET /health` (outside `/api`) returns `200`, or `503` while the database is unreachable.
+Screenshots are stored in the `Screenshot/` folder:
 
-Rules worth knowing: `resourceName` and `environment` never change; the expiry changes only through
-`/extend`; no expiry may be more than 90 days away; "active" in the summary means unreleased and not expired,
-while cost totals include expired-but-unreleased resources because they still cost money.
+1. **Dashboard Overview & Summary Cards**\
+   ![Dashboard Overview](Screenshot\1.jpeg)
 
-### Errors
+2. **Claiming a Resource (`POST /api/v1/resources`)**\
+   ![Claim Resource Modal](Screenshot\2.jpeg)
 
-Every error has the same shape:
+3. **Duplicate Active Resource Conflict (`409 DUPLICATE_ACTIVE_RESOURCE`)**\
+   ![Duplicate Conflict Error](Screenshot\3.jpeg)
 
-```json
-{ "error": { "code": "VERSION_CONFLICT", "message": "...", "details": [], "requestId": "..." } }
-```
+4. **Two-Tab Optimistic Locking Conflict (`409 VERSION_CONFLICT`)**\
+   ![Version Conflict Dialog](Screenshot\4.jpeg)
 
-| HTTP | `code` | Meaning |
-|---|---|---|
-| 400 | `VALIDATION_ERROR` | Bad body, query, id or header; unknown fields; missing `X-Actor` |
-| 404 | `NOT_FOUND` | No such resource or route |
-| 409 | `DUPLICATE_ACTIVE_RESOURCE` | The name is already claimed in that environment |
-| 409 | `VERSION_CONFLICT` | Someone changed it since you loaded it |
-| 409 | `RESOURCE_RELEASED` | The resource is released and locked |
-| 413 | `PAYLOAD_TOO_LARGE` | Body over 10 KB |
-| 429 | `RATE_LIMITED` | Too many requests; see the `Retry-After` header |
-| 500 | `INTERNAL_ERROR` | Unexpected; the cause is only in the server log |
+5. **Production Release Safety Guard (Exact Name Confirmation)**\
+   ![Prod Release Confirmation](Screenshot\5.jpeg)
 
-## Security checklist (OWASP)
+6. **Append-Only History Drawer**\
+   ![History Drawer](Screenshot\6.jpeg)
 
-| Risk | What is done | Where |
-|---|---|---|
-| NoSQL injection | Strict schemas accept only plain strings and numbers (`{"$ne": null}` is a 400); query strings with operators or repeated keys are 400; Mongoose `sanitizeFilter`; search text is regex-escaped; sort fields are an allowlist | `validators/`, `config/db.js`, `services/` |
-| Mass assignment | Body schemas are strict: `status`, `version`, `history` and identity fields cannot be sent | `validators/` |
-| XSS and headers | Helmet; React escapes all output; no raw HTML rendering | `app.js`, `client/` |
-| CORS | Explicit origin allowlist from config, never `*`; only the methods and headers the app uses | `app.js` |
-| Abuse and DoS | Per-IP rate limits (tighter for writes), 10 KB body cap, page size cap of 100 | `middleware/rateLimit.js`, `app.js` |
-| Information disclosure | One error handler; 500s say only "Something went wrong"; stacks and driver text go to the log; error details name fields, never echo submitted values; query strings and bodies are never logged | `middleware/errorHandler.js`, `requestLogger.js` |
-| Misconfiguration | Environment validated at start; the process exits naming the bad variable | `config/env.js` |
-| Concurrency | Unique partial index and versioned conditional updates | `models/`, `services/` |
+*(Update file extensions between `.png` / `.jpg` if needed to match your saved screenshots.)*
 
-## Known Limitations
+---
 
-These are deliberate, to keep the project small and explainable. Do not deploy it to a hostile network as is.
+## AI Development Experience (Code0)
 
-- **No authentication: the name in the history is attribution, not identity.** The `X-Actor` name is typed by
-  the person and sent as a header. Anyone who can reach the server can claim to be anyone, and the history
-  records what they said, not who they proved to be. Run it behind a VPN or an SSO/auth proxy if that matters,
-  and treat "who did it" as a convenience for teammates, not as evidence.
-- **Anyone can release or edit anyone's resource.** This is intentional (so a colleague on leave does not block
-  clean-up). The UI confirms with the owner's name, and prod needs the name typed. Everything is in the history.
-- **The ledger is not the cloud.** Nothing checks that a released resource was really shut down, and nothing
-  creates or stops anything. There are no reminders or notifications for expiring resources.
-- **History can be edited by a database administrator.** It is append-only through this API only.
-- **History lives inside each resource document.** That suits tens to hundreds of entries per resource. At far
-  larger volumes it should move to its own collection.
-- **Rate limiting is in memory and per server process.** Several instances need a shared store such as Redis.
-- **Offset pagination** (`page`/`limit`); a single currency (USD); the dashboard does not auto-refresh.
-- **Dependency audit (`npm audit --omit=dev`, run when this was written)** reported 3 issues whose fixes are
-  major-version upgrades, not applied here:
-  - `mongodb` driver (pulled in by Mongoose 8), 3 advisories: SRV validation, a timeout that can expose other
-    users' replies, and OIDC host handling. Fix: upgrade to Mongoose 9. Until then, use a trusted
-    `MONGODB_URI` and do not use MongoDB OIDC.
-  - `zod` below 4.6.6, high: memory use when validating very large constrained collections. This app's
-    schemas contain no arrays and bodies are capped at 10 KB, so exposure is low. Fix: upgrade to Zod 4.
-  Re-run the audit before any real deployment.
-- **Production serving is not set up.** The client builds to `client/dist`; serve it from any static host or
-  reverse proxy that forwards `/api` to the server, and add that site's origin to `CORS_ORIGINS` if it is on a
-  different origin.
+I used the **CodeZero (Code0) VS Code Extension** (`frigga.code0`) connected to **Claude Code** locally in **Planned Mode** to design, build, test, and harden this application phase by phase. Below are 5 specific development tasks:
+
+### 1. Architecture Design & Pushback Analysis (Planned Mode)
+
+* **How Code0 helped:** Before creating any files, Code0 reviewed my initial design goals and pushed back on five real-world flaws: embedding `history` inside the resource document (atomic single write without a replica set), keeping expired resources holding their unique name until explicitly released, adding a `version` field for optimistic locking, distinguishing self-reported `X-Actor` attribution from authenticated identity, and storing money as integer cents.
+* **What I independently verified:** Reviewed every trade-off against the 72-hour scope and local testing requirements (avoiding replica-set complexity in `mongodb-memory-server`), and formally approved the updated architecture in `plan.md`.
+* **Outcome:** A cleaner, concurrency-safe single-collection schema that stays simple enough to explain end-to-end.
+
+### 2. Environment Quirk Detection & Audit Gate Handling (Phase 1)
+
+* **How Code0 helped:** During scaffolding, Code0 caught that `npm --prefix server install` failed on my local **npm 9.6.7 / Node 24.9.0** environment (`ENOENT` looking for a root `package.json`), and paused rather than silently hacking around the approved command list. It also surfaced `npm audit --omit=dev` advisories on `mongoose` 8 and `zod` `< 4.6.6`.
+* **What I independently verified:** Confirmed the `--prefix` behavior on Windows PowerShell/Git Bash, revised the allowed commands to `cd server && ...`, verified the `zod` DoS advisory is mitigated by our 10 KB body cap and `limit <= 100`, and decided *not* to run `npm audit fix --force` (which would force breaking major upgrades to Mongoose 9 and Zod 4).
+* **Outcome:** Clean repo with no unnecessary root `package.json`, and documented risk acceptance in Known Limitations.
+
+### 3. Write Path, Concurrency Safety & State Rules (Phase 2)
+
+* **How Code0 helped:** Implemented the Mongoose partial unique index, conditional `findOneAndUpdate` optimistic locking, strict Zod validators, and integration tests covering racing claims and stale edits.
+* **What I independently verified:** Reviewed the 94 passing tests (including 20 parallel creates yielding `1 x 201` + `19 x 409`, and two simultaneous edits/releases returning one success and one `409`), plus validated two thoughtful edge-case behaviors: no-op `PATCH` skipping version/history bumps, and allowing expired-but-unreleased resources to be extended.
+* **Outcome:** Concurrency-safe write path with zero check-then-insert race conditions.
+
+### 4. Read Path, Fixed-Clock Expiry & Hostile Query Protection (Phase 3)
+
+* **How Code0 helped:** Built the list endpoint with allowlisted sorting, single-pass summary aggregation, and history retrieval alongside 30 new tests (bringing the server suite to 124 tests).
+* **What I independently verified:** Confirmed expiry boundaries (`-1s`, `now`, `+23h59m`, `+24h01m`) match between list filters and `/summary`, verified pagination stability across 25 identical-expiry rows, and checked that hostile queries (`?owner[$ne]=x`, repeated/unknown params, `?sort=history`, `limit=101`, `page=0`, regex `.*`) are rejected with `400` or safely escaped.
+* **Outcome:** Predictable, injection-safe read API with zero stale cron state.
+
+### 5. Security Hardening & Request Logger Bug Fix (Phase 5)
+
+* **How Code0 helped:** Added rate limiting, explicit CORS allowlist validation, Helmet verification, and hardening tests—and identified a bug where the request logger was recording every request path as `/`.
+* **What I independently verified:** Reviewed the logger fix so it captures the real route path without leaking query strings, ran the full test suite (**138 server + 21 client tests passing**), and manually verified the live app against **MongoDB Atlas** across two browser tabs.
+* **Outcome:** Production-minded hardening with clean logs, accurate `429` / `Retry-After` responses, and zero leaked stack traces.
+
+---
+
+## Known Limitations & Security Notes
+
+* **No authentication or roles:** `X-Actor` is **self-reported attribution**, not authenticated identity. In production, this app should sit behind SSO/JWT auth or an internal VPN/proxy.
+* **Manual ledger only:** No AWS/GCP SDK integration—releasing a resource does not verify that the actual cloud server was shut down.
+* **No automated alerts:** No Slack or email notifications when resources approach expiry.
+* **Embedded history scaling:** Works cleanly for tens to hundreds of events per resource; at very high event volume, history should move to a dedicated collection with transactions.
+* **In-memory rate limiting:** Applies per server process; horizontal scaling across multiple instances requires a shared store such as Redis.
+* **Single currency & offset pagination:** Costs are tracked in USD cents only, and list pagination uses offset-based paging.
+* **Dependency audit (`npm audit --omit=dev`):** Reports 3 advisories (2 critical in `mongoose` 8's transitive `mongodb` driver, 1 high in `zod < 4.6.6`). Upgrading requires breaking major versions (`mongoose@9`, `zod@4`), which were intentionally deferred to avoid instability during this 72-hour build. Exposure to the `zod` memory issue is mitigated by the 10 KB body cap and lack of unconstrained array schemas; Mongoose should be upgraded before any real production deployment.
+* **Database admin access:** History is append-only through the API, though a direct database administrator can still modify stored documents.
